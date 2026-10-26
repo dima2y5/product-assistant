@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.idea/
+.vscode/
+uploads/
+*.log
+/models/
+test_report_*

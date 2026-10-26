@@ -1,0 +1,53 @@
+stages:
+  - deploymanual
+  - deployprod
+
+variables:
+  REGISTRY: repo.vsk.ru:5018
+  REPO_PREFIX: rtdm
+  GIT_STRATEGY: clone
+
+deploy_manual:
+  stage: deploymanual
+  tags:
+    - perftest
+  before_script:
+    - docker login $REGISTRY -u $SERVICE_USER -p $SERVICE_PASS
+  script:
+    - echo Сборка из ветки $CI_COMMIT_REF_NAME
+
+    - NAME=$(grep 'image:' docker-compose.yaml | head -1 | awk -F':' '{print $3}' | awk -F'/' '{print $3}' | tr -d '\r')
+    - VERSION=$(grep 'image:' docker-compose.yaml | head -1 | awk -F':' '{print $4}' | tr -d '\r')
+
+    - docker build -t $REGISTRY/$REPO_PREFIX/${NAME}:${VERSION} .
+    - docker rmi -f $REGISTRY/$REPO_PREFIX/${NAME}:${VERSION}
+  when: manual
+
+
+deploy_prod:
+  stage: deployprod
+  tags:
+    - emprod
+  before_script:
+    - docker login $REGISTRY -u $SERVICE_USER -p $SERVICE_PASS
+  script:
+    - NAME=$(grep 'image:' docker-compose.yaml | head -1 | awk -F':' '{print $3}' | awk -F'/' '{print $3'} | tr -d '\r')
+    - OLDVERSION=$(grep 'image:' /srv/product-qa-assistant-vsk-release_v3/docker-compose.yaml | head -1 | awk -F':' '{print $4}' | tr -d '\r')
+    - VERSION=$(grep 'image:' docker-compose.yaml | head -1 | awk -F':' '{print $4}' | tr -d '\r')
+    - docker build -t $REGISTRY/$REPO_PREFIX/${NAME}:${VERSION} . 
+    - docker push $REGISTRY/$REPO_PREFIX/${NAME}:${VERSION}
+    - cp docker-compose.yaml /srv/product-qa-assistant-vsk-release_v3/docker-compose.yaml.new
+    - cd /srv/product-qa-assistant-vsk-release_v3
+    - docker compose -f docker-compose.yaml.new config -q
+    - mv docker-compose.yaml.new docker-compose.yaml
+    - docker compose down
+    - docker compose up -d
+    - docker compose ps
+    - |
+      if [ "$OLDVERSION" != "$VERSION" ]; then
+        docker rmi -f "$REGISTRY/$REPO_PREFIX/${NAME}:${OLDVERSION}" || true
+      else
+        echo "OLDVERSION == VERSION ($VERSION), образ не удаляем"
+      fi
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "prod" && $CI_PIPELINE_SOURCE == "push"'
