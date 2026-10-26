@@ -1,0 +1,81 @@
+name: pqa
+
+x-api-image: &api-image repo.vsk.ru:5018/rtdm/vsk_product_assistant:1.0.0
+
+services:
+  db:
+    image: repo.vsk.ru:5001/postgres:15-alpine
+    container_name: product_qa_db
+    restart: always
+    env_file: .env
+    environment:
+      - POSTGRES_USER=${DB_USER:-postgres}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-password}
+      - POSTGRES_DB=${DB_NAME:-product_assistant}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ppostgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-product_assistant}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: *api-image
+    container_name: product_qa_api
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    ports:
+      - "8000:80"
+    volumes:
+      - ppqa-documents:/app/documents
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-password}@em-ta-prod.vsk.ru:5432/${DB_NAME:-product_assistant}
+      - WEB_CONCURRENCY=1
+      - PRODUCTS_WEBSITE_URL=${PRODUCTS_WEBSITE_URL}
+      - SCRAPER_TYPE=${SCRAPER_TYPE:-local_files}
+      - PRODUCT_PATHS=${PRODUCT_PATHS:-/documents}
+      - QWEN_API_URL=${QWEN_API_URL}
+      - QWEN_MODEL_NAME=${QWEN_MODEL_NAME:-Qwen3.6-35B-A3B}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/docs"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 3000s
+
+  bot:
+    image: *api-image
+    network_mode: host
+    container_name: product_qa_bot
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-password}@em-ta-prod.vsk.ru:5432/${DB_NAME:-product_assistant}
+      - FASTAPI_URL=http://em-ta-prod.vsk.ru:8000/api/update
+    entrypoint: ["python", "bot_main.py"]
+
+volumes:
+  ppostgres_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/product-qa-assistant-vsk-release_v3/vol_postgres_data
+
+  ppqa-documents:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/product-qa-assistant-vsk-release_v3/vol_pqaa_documents
