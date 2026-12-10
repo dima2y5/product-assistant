@@ -26,3 +26,21 @@ class Update:
 
     def text(self) -> str:
         return self._data.get("message", {}).get("body", {}).get("text") or ""
+
+    def private(self) -> bool:
+        if self.kind() == "bot_started":
+            return True
+        recipient = self._data.get("message", {}).get("recipient", {})
+        return recipient.get("chat_type") == "dialog"
+
+    def forwarded(self) -> bool:
+        link = self._data.get("message", {}).get("link") or {}
+        return link.get("type") == "forward"
+
+    def contacts(self) -> list[dict]:
+        body = self._data.get("message", {}).get("body", {})
+        return [
+            attachment.get("payload") or {}
+            for attachment in body.get("attachments") or []
+            if attachment.get("type") == "contact"
+        ]

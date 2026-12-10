@@ -26,6 +26,13 @@ class Base(DeclarativeBase):
     pass
 
 
+class MaxAccessGrant(Base):
+    __tablename__ = "max_access_grants"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    phone_hash: Mapped[str] = mapped_column(String(64))
+
+
 class Product(Base):
     """Продукт, спарсенный с сайта."""
     __tablename__ = "products"

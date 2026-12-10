@@ -1,12 +1,14 @@
 import asyncio
+import hmac
 import traceback
 from contextlib import asynccontextmanager
 
 from loguru import logger
 
-from fastapi import FastAPI, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from product_assistant.ai.model import QwenModel, VskAIModel
 from product_assistant.ai.postprocessor import PostProcessor
@@ -69,7 +71,18 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 product_mapper = ProductMapper(aliases_path=settings.product_aliases_path)
 
-@app.post("/api/update")
+_bearer = HTTPBearer(auto_error=False)
+
+
+def require_assistant_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> None:
+    token = settings.assistant_api_token.get_secret_value()
+    if not token or credentials is None or not hmac.compare_digest(credentials.credentials.encode(), token.encode()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.post("/api/update", dependencies=[Depends(require_assistant_token)])
 def process_question(request: APIRequest):
     task = ProcessingTask(message_id=request.message_id, user_id=request.user_id)
     logger.info("━━━ Новый запрос: message_id={}, user_id={} ━━━", request.message_id, request.user_id)
@@ -104,7 +117,7 @@ def process_question(request: APIRequest):
         db_session.close()
 
 
-@app.get("/api/debug/prompt")
+@app.get("/api/debug/prompt", dependencies=[Depends(require_assistant_token)])
 def debug_prompt(q: str = Query(..., description="Вопрос для отладки")):
     """Строит промпт для LLM по вопросу и возвращает markdown."""
     from datetime import datetime

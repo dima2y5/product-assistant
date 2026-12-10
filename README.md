@@ -211,11 +211,15 @@ Playwright-парсер автоматически находит и обраб�
 
 ## API
 
+Для `POST /api/update` и `GET /api/debug/prompt` нужен заголовок
+`Authorization: Bearer <ASSISTANT_API_TOKEN>`. Бот и скрипт `test_questions_batch.py`
+берут этот токен из настроек. Для обращений по сети используйте HTTPS или защищённую внутреннюю сеть.
+
 ### `POST /api/update`
 
 **Request:**
 ```json
-{ "message_id": 42 }
+{ "message_id": 42, "session_id": "d4297dc1-9f86-49d2-b502-12788371bd57" }
 ```
 
 **Response:**
@@ -243,6 +247,8 @@ Playwright-парсер автоматически находит и обраб�
 DATABASE_URL=postgresql://user:password@db:5432/product_assistant
 MAX_BOT_TOKEN=your_max_token
 MAX_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+MAX_ALLOWED_PHONES=+79990000001,+79990000002
+ASSISTANT_API_TOKEN=
 
 PRODUCTS_WEBSITE_URL=https://your-products-site.ru
 SCRAPER_TYPE=auto
@@ -252,6 +258,13 @@ QWEN_API_URL=https://model-1.ai-api.vsk.ru/v1/completions
 QWEN_MODEL_NAME=local
 AI_TEMPERATURE=0.3
 ```
+
+Задайте один и тот же отдельный случайный `ASSISTANT_API_TOKEN` в окружении бота и API.
+При первом обращении в личном чате бот попросит поделиться номером из профиля MAX.
+Бот проверит подпись контакта и сверит номер с `MAX_ALLOWED_PHONES`.
+Подтверждение привязано к аккаунту MAX и сохраняется при перезапуске.
+Чтобы отозвать доступ, удалите номер из списка и перезапустите бота с обновлённым окружением.
+Пустой список закрывает доступ всем пользователям MAX.
 
 ### 2. Docker (рекомендуется)
 

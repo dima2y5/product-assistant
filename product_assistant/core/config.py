@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     # MAX
     max_bot_token: SecretStr | None = Field("", alias="MAX_BOT_TOKEN")
     max_api_url: str = Field("https://platform-api2.max.ru", alias="MAX_API_URL")
+    max_allowed_phones: SecretStr = Field("", alias="MAX_ALLOWED_PHONES")
+    assistant_api_token: SecretStr = Field("", alias="ASSISTANT_API_TOKEN")
     # Путь к файлу с сертификатами, которым доверять при обращении к MAX (нужен сертификат Минцифры)
     max_ca_bundle: str = Field("", alias="MAX_CA_BUNDLE")
 

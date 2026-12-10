@@ -5,10 +5,11 @@ import uuid
 import httpx
 from loguru import logger
 
-from max_messenger import Keyboard, Max, MaxError, MessageButton, Update
+from max_messenger import Keyboard, Max, MaxError, MessageButton, RequestContactButton, Update
 from product_assistant.core.config import settings
 from product_assistant.core.database import get_db_connection
 from product_assistant.models.schema import DBObject
+from product_assistant.services.max_access import MaxAccess
 
 FASTAPI_URL = os.getenv("FASTAPI_URL", "http://api:80/api/update")
 HTTP_TIMEOUT = float(os.getenv("FASTAPI_TIMEOUT", "120"))
@@ -77,7 +78,7 @@ async def handle_clear_context(bot: Max, update: Update):
     await bot.send(update.chat(), "✅ Контекст диалога очищен. Можете задавать новый вопрос.")
 
 
-async def handle_text(bot: Max, update: Update):
+async def handle_text(bot: Max, update: Update, api_token: str):
     chat = update.chat()
     session_id = _sessions.setdefault(chat, str(uuid.uuid4()))
 
@@ -97,7 +98,11 @@ async def handle_text(bot: Max, update: Update):
             "user_id": question_user_id,
         }
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            response = await client.post(FASTAPI_URL, json=payload)
+            response = await client.post(
+                FASTAPI_URL,
+                json=payload,
+                headers={"Authorization": f"Bearer {api_token}"},
+            )
 
         await _safe_delete(bot, status_msg["body"]["mid"])
 
@@ -134,19 +139,54 @@ async def handle_text(bot: Max, update: Update):
         )
 
 
+async def request_contact(bot: Max, chat: int, text: str) -> None:
+    await bot.send(
+        chat,
+        text,
+        attachments=[Keyboard([[RequestContactButton("Поделиться номером")]]).attachment()],
+    )
+
+
+async def handle_update(bot: Max, update: Update, access: MaxAccess, api_token: str) -> None:
+    if update.automated() or not update.private():
+        return
+
+    contacts = update.contacts()
+    if contacts:
+        phone = access.verified_phone(update, contacts[0]) if len(contacts) == 1 else None
+        if phone is None:
+            await request_contact(bot, update.chat(), "Подтвердите свой номер MAX с помощью кнопки ниже.")
+        elif await asyncio.to_thread(access.authorize, update.user(), phone):
+            await handle_start(bot, update)
+        else:
+            await bot.send(update.chat(), "Доступ для этого номера не предоставлен.")
+        return
+
+    started = update.kind() == "bot_started" or update.text() == "/start"
+    if not started and not update.text():
+        return
+    if not await asyncio.to_thread(access.allowed, update.user()):
+        await request_contact(bot, update.chat(), "Чтобы получить доступ, поделитесь номером из профиля MAX.")
+    elif started:
+        await handle_start(bot, update)
+    elif update.text() == _BTN_CLEAR:
+        await handle_clear_context(bot, update)
+    else:
+        await handle_text(bot, update, api_token)
+
+
 async def main():
+    bot_token = settings.max_bot_token.get_secret_value() if settings.max_bot_token else ""
+    api_token = settings.assistant_api_token.get_secret_value()
+    if not bot_token or not api_token:
+        raise ValueError("Настройте MAX_BOT_TOKEN и ASSISTANT_API_TOKEN перед запуском бота")
+    access = MaxAccess(bot_token, settings.max_allowed_phones.get_secret_value())
+
     async with httpx.AsyncClient(verify=settings.max_ca_bundle or True, timeout=30) as client:
-        bot = Max(settings.max_bot_token.get_secret_value(), client, settings.max_api_url)
+        bot = Max(bot_token, client, settings.max_api_url)
 
         async def handle(update: Update) -> None:
-            if update.automated():
-                return
-            if update.kind() == "bot_started" or update.text() == "/start":
-                await handle_start(bot, update)
-            elif update.text() == _BTN_CLEAR:
-                await handle_clear_context(bot, update)
-            elif update.text():
-                await handle_text(bot, update)
+            await handle_update(bot, update, access, api_token)
 
         logger.info("Бот запущен и готов к работе...")
         await bot.serve(handle, ("bot_started", "message_created"))
