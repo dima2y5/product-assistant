@@ -112,6 +112,10 @@ class ProductMapper(BaseProductMapper):
         logger.debug("ProductMapper | no match | input='{}'", text)
         return text
 
+    @property
+    def aliases(self) -> dict[str, str]:
+        return self._aliases.copy()
+
     def get_product_name(self, alias: str) -> str | None:
         """Прямой поиск product name по точному алиасу (регистронезависимо)."""
         return self._aliases.get(alias.lower().strip())
