@@ -66,7 +66,13 @@ def call_update(base_url: str, message_id: int, user_id: int, session_id: str, t
     payload = {"message_id": message_id, "user_id": user_id, "session_id": session_id}
     start = time.perf_counter()
     try:
-        resp = httpx.post(f"{base_url}/api/update", json=payload, timeout=timeout)
+        token = settings.assistant_api_token.get_secret_value()
+        resp = httpx.post(
+            f"{base_url}/api/update",
+            json=payload,
+            timeout=timeout,
+            headers={"Authorization": f"Bearer {token}"},
+        )
         elapsed = time.perf_counter() - start
         if resp.status_code == 200:
             return resp.json(), elapsed, None

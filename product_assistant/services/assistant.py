@@ -3,6 +3,7 @@ from loguru import logger
 from product_assistant.ai.model import AIModel
 from product_assistant.ai.postprocessor import PostProcessor
 from product_assistant.ai.preprocessor import Preprocessor
+from product_assistant.ai.routing import is_risk_question
 from product_assistant.reports.report_export import ReportExport
 
 NOT_ENOUGH_INFO = "NOT_ENOUGH_INFO"
@@ -40,7 +41,7 @@ class AIAssistantService:
             raw_response = self._model.response(pre.prompt)
             logger.info("[2/4] Ответ получен. Длина={} симв.", len(raw_response))
 
-            if NOT_ENOUGH_INFO in raw_response:
+            if NOT_ENOUGH_INFO in raw_response or (pre.risk_confirmed and is_risk_question(raw_response)):
                 if pre.fallback_prompt is not None:
                     # product_id остаётся продуктом пользователя
                     logger.info("[2/4] Ответ в продукте не найден. Резервный запрос по 'Общее' "
@@ -49,7 +50,7 @@ class AIAssistantService:
                     logger.info("[2/4] Резервный ответ получен. Длина={} симв.", len(raw_response))
 
                 # Служебный маркер не должен попасть пользователю ни при каких условиях
-                if NOT_ENOUGH_INFO in raw_response:
+                if NOT_ENOUGH_INFO in raw_response or (pre.risk_confirmed and is_risk_question(raw_response)):
                     raw_response = NOT_FOUND_TEXT
 
             logger.info("[3/4] Форматирование ответа...")

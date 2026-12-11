@@ -26,6 +26,13 @@ class Base(DeclarativeBase):
     pass
 
 
+class MaxAccessGrant(Base):
+    __tablename__ = "max_access_grants"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    phone_hash: Mapped[str] = mapped_column(String(64))
+
+
 class Product(Base):
     """Продукт, спарсенный с сайта."""
     __tablename__ = "products"
@@ -80,6 +87,8 @@ class DBObject:
         user_id: int | None,
         session_id: str | uuid.UUID | None,
         limit: int | None = MAX_CONTEXT_QUESTIONS,
+        *,
+        before_message_id: int | None = None,
     ) -> list[dict]:
         """
         Возвращает историю диалога в рамках конкретной сессии.
@@ -96,6 +105,8 @@ class DBObject:
             .where(UserQuestion.session_id == session_uuid)
             .order_by(UserQuestion.created_at.desc(), UserQuestion.id.desc())
         )
+        if before_message_id is not None:
+            stmt = stmt.where(UserQuestion.id < before_message_id, UserQuestion.result_text.is_not(None))
         if limit:
             stmt = stmt.limit(limit)
 
@@ -106,6 +117,7 @@ class DBObject:
             context.append( {
                 "role": "user",
                 "content": row.question_text.strip(),
+                **({"cleaned_text": row.cleaned_text} if before_message_id is not None else {}),
             })
 
             if row.result_text:
@@ -146,7 +158,8 @@ class DBObject:
     def get_all_products(self) -> list[Product]:
         return self.connection.execute(select(Product)).scalars().all()
 
-    def get_last_product_for_user(self, user_id: int | None, session_id: str | uuid.UUID | None) -> Product | None:
+    def get_last_product_for_user(self, user_id: int | None, session_id: str | uuid.UUID | None,
+                                  *, before_message_id: int | None = None) -> Product | None:
         """Последний продукт в рамках текущей сессии"""
         session_uuid = _to_uuid(session_id)
         if user_id is None or session_uuid is None:
@@ -163,6 +176,8 @@ class DBObject:
             .order_by(UserQuestion.created_at.desc(), UserQuestion.id.desc())
             .limit(1)
         )
+        if before_message_id is not None:
+            stmt = stmt.where(UserQuestion.id < before_message_id, UserQuestion.result_text.is_not(None))
         return self.connection.execute(stmt).scalar_one_or_none()
 
     def clear_user_context(self, user_id: int) -> int:

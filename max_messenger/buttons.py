@@ -37,3 +37,13 @@ class LinkButton:
 
     def json(self) -> dict:
         return {"type": "link", "text": self._text, "url": self._url}
+
+
+class RequestContactButton:
+    """Кнопка, которой пользователь может поделиться контактом из профиля MAX."""
+
+    def __init__(self, text: str):
+        self._text = text
+
+    def json(self) -> dict:
+        return {"type": "request_contact", "text": self._text}

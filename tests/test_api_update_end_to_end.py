@@ -1,19 +1,14 @@
-import pytest
+from unittest.mock import Mock
+
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 
-# 1. Фикстура автоматически глушит парсинг при старте приложения.
-# Мокаем функцию _run_scraping прямо в модуле main ДО инициализации TestClient.
-@pytest.fixture(autouse=True)
-def mock_lifespan_scraping(mocker):
-    return mocker.patch("main._run_scraping", return_value=None)
+def test_api_update_end_to_end(monkeypatch):
+    import main
 
-
-def test_api_update_end_to_end(mocker):
-    # Импортируем app только внутри теста, когда фикстура mock_lifespan_scraping уже активна
-    from main import app
-    client = TestClient(app)
-
+    monkeypatch.setattr(main.settings, "assistant_api_token", SecretStr("test-service-token"))
+    client = TestClient(main.app)
     # 2. Мокаем метод result() у класса AIAssistantService, чтобы полностью
     # изолировать тест от реальной базы данных и запросов к Gemini API.
     # Это позволяет проверить весь сквозной проход запроса через FastAPI.
@@ -27,21 +22,32 @@ def test_api_update_end_to_end(mocker):
         }
     }
 
-    mock_assistant = mocker.patch(
-        "product_assistant.services.assistant.AIAssistantService.result",
-        return_value=fake_response
-    )
+    mock_assistant = Mock(return_value=fake_response)
+    monkeypatch.setattr(main.AIAssistantService, "result", mock_assistant)
 
     # Также мокаем соединение с БД внутри самого эндпоинта, чтобы тест не упал на get_db_connection()
-    mocker.patch("main.get_db_connection")
-    mocker.patch("main.DBObject")
+    monkeypatch.setattr(main, "get_db_connection", Mock())
+    monkeypatch.setattr(main, "DBObject", Mock())
 
     # 3. Отправляем тестовый запрос, имитируя APIRequest
     payload = {
         "message_id": 42,
-        "user_id": 12345
+        "user_id": 12345,
+        "session_id": "d4297dc1-9f86-49d2-b502-12788371bd57",
     }
-    response = client.post("/api/update", json=payload)
+    assert client.post("/api/update", json=payload).status_code == 401
+    assert client.get(
+        "/api/debug/prompt",
+        params={"q": "КАСКО"},
+        headers={"Authorization": "Bearer wrong-token"},
+    ).status_code == 401
+    mock_assistant.assert_not_called()
+
+    response = client.post(
+        "/api/update",
+        json=payload,
+        headers={"Authorization": "Bearer test-service-token"},
+    )
 
     # 4. Проверяем, что API вернуло статус 200 и корректную структуру JSON
     assert response.status_code == 200

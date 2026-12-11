@@ -1,18 +1,23 @@
+from __future__ import annotations
+
 import os
 import re
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from loguru import logger
 from rapidfuzz import process, fuzz
-from sentence_transformers import CrossEncoder
 from sqlalchemy import update
 
 from product_assistant.ai.product_mapper import BaseProductMapper, ProductMapper
 from product_assistant.ai.promt_builders import PromptEngine
+from product_assistant.ai.routing import DRONE, MILITARY, RISK_QUESTION, is_risk_question, match_products
 from product_assistant.models.schema import DBObject, Product, UserQuestion
+
+if TYPE_CHECKING:
+    from sentence_transformers import CrossEncoder
 
 RERANKER_PATH = os.getenv("RERANKER_PATH", "./models/bge-reranker-v2-m3")
 
@@ -33,6 +38,8 @@ def get_reranker() -> CrossEncoder:
     if _reranker is None:
         with _reranker_lock:
             if _reranker is None:
+                from sentence_transformers import CrossEncoder
+
                 logger.info("Загрузка реранкера из '{}'...", RERANKER_PATH)
                 _reranker = CrossEncoder(RERANKER_PATH)
     return _reranker
@@ -87,7 +94,8 @@ class PreprocessResult:
     product_id: int | None = None
     context_cleared: bool = False
     new_session_id: str | None = None         # задан, если сессия была сброшена из-за смены продукта
-    direct_answer: str | None = None          # готовый ответ без вызова LLM (уточнение продукта)
+    direct_answer: str | None = None          # готовый ответ без вызова LLM (уточнение)
+    risk_confirmed: bool = False
 
 
 class Preprocessor:
@@ -128,11 +136,11 @@ class TextPreprocessor(Preprocessor):
         session_id = getattr(question_record, 'session_id', None) or getattr(self._request, 'session_id', None)
         user_id = self._request.user_id
 
-        # get_context уже включает текущий вопрос (без ответа) — убираем его
-        context = self._db.get_context(user_id, session_id=session_id)
-        if context and context[-1]["role"] == "user" \
-                and context[-1]["content"] == question_record.question_text.strip():
-            context = context[:-1]
+        context = self._db.get_context(user_id, session_id=session_id, before_message_id=self._request.message_id)
+        pending_risk = (
+            len(context) >= 2 and context[-2]["role"] == "user"
+            and context[-1]["role"] == "assistant" and is_risk_question(context[-1]["content"])
+        )
 
         original_question, context = _split_pending(context)
 
@@ -150,36 +158,50 @@ class TextPreprocessor(Preprocessor):
             rows.sort(key=lambda p: p.id)
             return rows or [product]
 
-        last_product = self._db.get_last_product_for_user(user_id, session_id=session_id)
+        last_product = self._db.get_last_product_for_user(user_id, session_id=session_id, before_message_id=self._request.message_id)
         if last_product and is_general(last_product):
             last_product = None  # «Общее» не считаем продуктом сессии
 
-        matched = _find_best_product(cleaned, specific_products)  # один Product или None
-        context_cleared = False
-        question_for_llm = cleaned
-        selected_product = None
+        names = match_products(
+            question_record.question_text if isinstance(self._mapper, ProductMapper) else cleaned,
+            (p.name for p in specific_products),
+            self._mapper.aliases if isinstance(self._mapper, ProductMapper) else {},
+        )
+        matched = next((p for p in specific_products if p.name in names), None) if len(names) == 1 else None
+        selected_product = matched or (last_product if not names and not original_question else None)
+        context_cleared = bool(matched and last_product and norm(last_product.name) != norm(matched.name))
+        question_for_llm = _clean_text(question_record.question_text) if selected_product else cleaned
+        risk_confirmed = False
+        ask_risk = False
+        if original_question and matched and len(cleaned.split()) <= 4 and "?" not in cleaned:
+            question_for_llm = f"{original_question}\n(Уточнение: вопрос про продукт «{matched.name}»)"
 
-        if original_question:
-            # Прошлое сообщение было уточнением. Короткий ответ = название продукта,
-            # длинный/с вопросом = новый самостоятельный вопрос.
-            is_short_answer = len(cleaned.split()) <= 4 and "?" not in cleaned
-            if matched and is_short_answer:
-                selected_product = matched
-                question_for_llm = f"{original_question}\n(Уточнение: вопрос про продукт «{matched.name}»)"
-                logger.info("Продукт уточнён: '{}'. Исходный вопрос: '{}'", matched.name, original_question)
-            elif matched:
-                selected_product = matched
-        elif matched:
-            selected_product = matched
-            if last_product and norm(last_product.name) != norm(matched.name):
-                context_cleared = True
-        elif last_product:
-            selected_product = last_product
-            logger.info("Продукт взят из истории сессии: '{}'", last_product.name)
+        if pending_risk and selected_product and not context_cleared:
+            if DRONE.search(cleaned) or (MILITARY.search(cleaned) and not re.search(r"\bвоенн\w*\s+риск", cleaned, re.I)):
+                original = context[-2].get("cleaned_text") or context[-2]["content"]
+                # Повтор «да» хранит исходный вопрос в предыдущей паре.
+                for index in range(len(context) - 4, -1, -2):
+                    response = context[index + 1]
+                    if response["role"] != "assistant" or not is_risk_question(response["content"]):
+                        break
+                    original = context[index].get("cleaned_text") or context[index]["content"]
+                    if MILITARY.search(original):
+                        break
+                question_for_llm = (
+                    f"Исходный вопрос: {original}\n"
+                    f"Подтверждённый риск: {cleaned}\nОтветь по выбранному риску."
+                )
+                risk_confirmed = True
+                context = context[:-2]
+            elif cleaned.casefold().strip(" .!?") in {"да", "нет"}:
+                ask_risk = True
+
+        if not risk_confirmed and MILITARY.search(question_for_llm) and not DRONE.search(question_for_llm):
+            ask_risk = True
 
         # Сохраняем очищенный текст. При смене продукта реально начинаем новую сессию:
         # текущий вопрос переносим в неё, историю по прошлому продукту в промпт не передаём.
-        values: dict = {"cleaned_text": cleaned}
+        values: dict = {"cleaned_text": question_for_llm if ask_risk else cleaned}
         new_session_id: uuid.UUID | None = None
         if context_cleared:
             new_session_id = uuid.uuid4()
@@ -206,6 +228,13 @@ class TextPreprocessor(Preprocessor):
         product_rows = _rows_for(selected_product)
         product_content = "\n\n---\n\n".join(p.content for p in product_rows if p.content)
         product_id = product_rows[0].id
+        if ask_risk:
+            return PreprocessResult(
+                product_id=product_id,
+                context_cleared=context_cleared,
+                new_session_id=str(new_session_id) if new_session_id else None,
+                direct_answer=RISK_QUESTION,
+            )
         logger.info("Продукт '{}': строк={}, длина контекста={}",
                     selected_product.name, len(product_rows), len(product_content))
 
@@ -227,6 +256,7 @@ class TextPreprocessor(Preprocessor):
 
         return PreprocessResult(
             prompt=primary_prompt,
+            risk_confirmed=risk_confirmed,
             fallback_prompt=fallback_prompt,
             general_id=general_id,
             product_id=product_id,

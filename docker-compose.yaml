@@ -64,7 +64,10 @@ services:
       - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-password}@em-ta-prod.vsk.ru:5432/${DB_NAME:-product_assistant}
       - FASTAPI_URL=http://em-ta-prod.vsk.ru:8000/api/update
     entrypoint: ["python", "bot_main.py"]
-
+networks:
+  default:
+    external: true
+    name: pqa_default
 volumes:
   ppostgres_data:
     driver: local
